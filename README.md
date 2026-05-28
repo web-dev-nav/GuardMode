@@ -7,13 +7,14 @@ GuardMode is an iOS security camera app that watches the live camera feed, track
 - Real-time camera preview using `AVCaptureSession`
 - Motion detection with on-screen tracking brackets
 - Loud looping alarm tones generated locally in-app
+- Imported MP3 custom alarm tone support
 - Alarm tone selection and preview in Settings
 - Vibration support while the alarm is active
 - Adjustable detection sensitivity and cooldown
 - Optional AI object filter using Apple Vision
 - Optional cloud AI motion confirmation with OpenAI or Anthropic API keys
-- Optional motion snapshots saved to Photos
-- Motion event video recording with an in-app Event Gallery
+- Optional local motion snapshots in the in-app Gallery
+- Motion event video recording with an in-app Gallery
 - Auto screen-off / stealth black-screen mode
 - Custom iOS app icon
 
@@ -50,7 +51,6 @@ For a command-line build without code signing:
 GuardMode requests:
 
 - Camera access for live monitoring
-- Photos add access when snapshot saving is enabled
 
 The camera permission is required for the app's core behavior.
 
@@ -64,7 +64,9 @@ The camera permission is required for the app's core behavior.
 
 Use the speaker button to test the selected alarm tone without waiting for motion.
 
-Use the play/gallery button in the top HUD to open the Event Gallery. Recorded event videos show a thumbnail, duration, date, and file size. Tap a clip to play it, swipe a single clip to delete it, or use `Select` to select multiple clips, select all clips, and delete them together. Videos are stored locally inside the app's Documents folder.
+Use the play/gallery button in the top HUD to open the Gallery. The Gallery has `Videos` and `Snapshots` tabs. Recorded videos and snapshots show thumbnails, date, and file size. Tap an item to open it, swipe a single item to delete it, or use `Select` to select multiple items, select all items, and delete them together. Media is stored locally inside the app's Documents folder.
+
+Use `Import MP3 Alarm` in Settings to choose an MP3 file from Files. GuardMode copies the file into local app storage and uses it as the alarm when `Use Downloaded Tone` is enabled.
 
 ## Alarm And AI Filter Behavior
 
@@ -77,9 +79,10 @@ If `Enable AI Object Filter` is on, GuardMode asks Apple Vision to confirm a sel
 - `Sensitivity`: Low, Medium, High motion sensitivity
 - `Cooldown`: Minimum time between alarm triggers
 - `Alarm Tone`: Siren, Beep, Horn, Air Raid, Klaxon, Emergency, Intruder
+- `Use Downloaded Tone`: Plays the imported MP3 alarm instead of the generated in-app tone
 - `Vibration`: Enables repeated vibration during alarms
 - `Auto-stop When Clear`: Stops the alarm after the scene has no motion for the selected time
-- `Save Snapshots`: Saves motion snapshots to Photos
+- `Save Snapshots`: Saves motion snapshots inside the in-app Gallery
 - `Record Event Videos`: Saves a full-frame video clip while an alarm event is active
 - `Auto Screen Off`: Dims the display after a selected delay while guarding
 - `Cloud AI Motion`: Optional online motion confirmation using configured API keys
@@ -92,10 +95,11 @@ If `Enable AI Object Filter` is on, GuardMode asks Apple Vision to confirm a sel
 - `GuardMode/MotionDetector.swift`: Local motion detection and tracking box calculation
 - `GuardMode/AlarmManager.swift`: Alarm tone generation, playback, vibration
 - `GuardMode/EventVideoRecorder.swift`: Local event video recording
+- `GuardMode/EventSnapshotStore.swift`: Local event snapshot storage
 - `GuardMode/EventVideoGalleryView.swift`: In-app event video gallery and playback
 - `GuardMode/ObjectDetectionService.swift`: Apple Vision object filtering
 - `GuardMode/CloudAIMotionService.swift`: Optional cloud AI motion checks
-- `GuardMode/PermissionsManager.swift`: Camera and Photos permission handling
+- `GuardMode/PermissionsManager.swift`: Camera permission handling
 
 ## Notes
 

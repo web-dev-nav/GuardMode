@@ -1,4 +1,3 @@
-import Photos
 import SwiftUI
 import Combine
 import UIKit
@@ -17,6 +16,7 @@ final class GuardAppState: ObservableObject {
     @Published var isTrackingMotion = false
     @Published var alarmClearCountdown: Int = 0
     @Published var latestEventVideoURL: URL?
+    @Published var alarmToneDownloadStatus: String = ""
 
     // MARK: - Persisted Settings
     @AppStorage("sensitivity") var sensitivity: SensitivityLevel = .medium
@@ -24,6 +24,9 @@ final class GuardAppState: ObservableObject {
     @AppStorage("vibrationEnabled") var vibrationEnabled = true
     @AppStorage("saveSnapshots") var saveSnapshots = false
     @AppStorage("selectedAlarmTone") var selectedAlarmTone: AlarmTone = .siren
+    @AppStorage("useDownloadedAlarmTone") var useDownloadedAlarmTone = false
+    @AppStorage("downloadedAlarmTonePath") var downloadedAlarmTonePath: String = ""
+    @AppStorage("downloadedAlarmToneName") var downloadedAlarmToneName: String = ""
     @AppStorage("autoStopAlarmEnabled") var autoStopAlarmEnabled = true
     @AppStorage("alarmClearSeconds") var alarmClearSeconds: Double = 15
     @AppStorage("recordMotionEvents") var recordMotionEvents = true
@@ -180,7 +183,42 @@ final class GuardAppState: ObservableObject {
     func testAlarm() {
         alarmManager.vibrationEnabled = vibrationEnabled
         alarmManager.selectedTone = selectedAlarmTone
+        alarmManager.customToneURL = activeDownloadedAlarmURL
         alarmManager.testAlarmPulse()
+    }
+
+    func importAlarmTone(from sourceURL: URL) {
+        guard sourceURL.pathExtension.lowercased() == "mp3" else {
+            alarmToneDownloadStatus = "Only MP3 files are supported."
+            return
+        }
+
+        let didAccess = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                sourceURL.stopAccessingSecurityScopedResource()
+            }
+        }
+
+        let directory = Self.downloadedAlarmDirectory
+        let fileName = sourceURL.deletingPathExtension().lastPathComponent
+        let destinationURL = directory.appendingPathComponent("ImportedAlarm.mp3")
+
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: destinationURL.path) {
+                try FileManager.default.removeItem(at: destinationURL)
+            }
+            try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
+
+            downloadedAlarmTonePath = destinationURL.path
+            downloadedAlarmToneName = fileName.isEmpty ? "Imported MP3 Alarm" : fileName
+            useDownloadedAlarmTone = true
+            alarmManager.customToneURL = destinationURL
+            alarmToneDownloadStatus = "Using \(downloadedAlarmToneName) as the alarm."
+        } catch {
+            alarmToneDownloadStatus = "Could not import MP3: \(error.localizedDescription)"
+        }
     }
 
     // MARK: - Auto Screen Off (Alfred Camera style)
@@ -323,6 +361,7 @@ final class GuardAppState: ObservableObject {
 
         alarmManager.vibrationEnabled = vibrationEnabled
         alarmManager.selectedTone = selectedAlarmTone
+        alarmManager.customToneURL = activeDownloadedAlarmURL
         alarmManager.startAlarm()
         status = .alarmActive
 
@@ -335,12 +374,18 @@ final class GuardAppState: ObservableObject {
     }
 
     private func saveSnapshot(_ image: UIImage) {
-        permissions.requestPhotosIfNeeded { granted in
-            guard granted else { return }
-            PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest.creationRequestForAsset(from: image)
-            }
-        }
+        _ = EventSnapshotStore.save(image)
+    }
+
+    private var activeDownloadedAlarmURL: URL? {
+        guard useDownloadedAlarmTone, !downloadedAlarmTonePath.isEmpty else { return nil }
+        let url = URL(fileURLWithPath: downloadedAlarmTonePath)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    private static var downloadedAlarmDirectory: URL {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return documents.appendingPathComponent("AlarmTones", isDirectory: true)
     }
 
     private func isAlarmInCooldown() -> Bool {

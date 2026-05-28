@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @EnvironmentObject private var appState: GuardAppState
@@ -486,6 +487,7 @@ struct SettingsView: View {
     @State private var infoTitle = ""
     @State private var infoText = ""
     @State private var showInfoAlert = false
+    @State private var showAlarmFileImporter = false
 
     var body: some View {
         Form {
@@ -594,10 +596,35 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.inline)
 
+                ToggleInfoRow(title: "Use Downloaded Tone", isOn: $appState.useDownloadedAlarmTone) {
+                    presentInfo(title: "Imported MP3 Alarm", text: "Uses an MP3 file imported from Files instead of the generated in-app tone.")
+                }
+
+                if !appState.downloadedAlarmToneName.isEmpty {
+                    Text("Current: \(appState.downloadedAlarmToneName)")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+
+                Button {
+                    showAlarmFileImporter = true
+                } label: {
+                    Label("Import MP3 Alarm", systemImage: "square.and.arrow.down")
+                }
+
+                if !appState.alarmToneDownloadStatus.isEmpty {
+                    Text(appState.alarmToneDownloadStatus)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
+
                 Button {
                     appState.testAlarm()
                 } label: {
-                    Label("Preview \(appState.selectedAlarmTone.rawValue)", systemImage: "speaker.wave.3.fill")
+                    Label(
+                        "Preview \(appState.useDownloadedAlarmTone && !appState.downloadedAlarmToneName.isEmpty ? "Downloaded Tone" : appState.selectedAlarmTone.rawValue)",
+                        systemImage: "speaker.wave.3.fill"
+                    )
                 }
 
                 ToggleInfoRow(title: "Vibration", isOn: $appState.vibrationEnabled) {
@@ -615,7 +642,7 @@ struct SettingsView: View {
                     Slider(value: $appState.alarmClearSeconds, in: 5...60, step: 5)
                 }
                 ToggleInfoRow(title: "Save Snapshots", isOn: $appState.saveSnapshots) {
-                    presentInfo(title: "Save Snapshots", text: "Saves motion snapshots to Photos.")
+                    presentInfo(title: "Save Snapshots", text: "Saves motion snapshots inside the in-app Gallery under the Snapshots tab.")
                 }
                 ToggleInfoRow(title: "Record Event Videos", isOn: $appState.recordMotionEvents) {
                     presentInfo(title: "Record Event Videos", text: "Saves a full-frame video clip in the Event Gallery while an alarm event is active.")
@@ -637,12 +664,25 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Guard Mode")
-        .alert(isPresented: $showInfoAlert) {
-            Alert(
-                title: Text(infoTitle),
-                message: Text(infoText),
-                dismissButton: .cancel(Text("OK"))
-            )
+        .alert(infoTitle, isPresented: $showInfoAlert) {
+            Button("OK", role: .cancel) {
+                showInfoAlert = false
+            }
+        } message: {
+            Text(infoText)
+        }
+        .fileImporter(
+            isPresented: $showAlarmFileImporter,
+            allowedContentTypes: [Self.mp3Type],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                appState.importAlarmTone(from: url)
+            case .failure(let error):
+                appState.alarmToneDownloadStatus = "Could not open MP3: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -660,6 +700,10 @@ struct SettingsView: View {
                 appState.alarmManager.preloadTone(tone)
             }
         )
+    }
+
+    private static var mp3Type: UTType {
+        UTType(filenameExtension: "mp3") ?? .audio
     }
 }
 

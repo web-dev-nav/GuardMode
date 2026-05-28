@@ -4,12 +4,14 @@ import UIKit
 
 final class AlarmManager: NSObject, AVAudioPlayerDelegate {
     private var audioPlayer: AVAudioPlayer?
+    private var previewPlayer: AVPlayer?
     private var vibrationTimer: Timer?
     private var testStopTimer: Timer?
     private var cachedToneURLs: [AlarmTone: URL] = [:]
 
     var vibrationEnabled = true
     var selectedTone: AlarmTone = .siren
+    var customToneURL: URL?
 
     /// Reliable alarm state flag — set by startAlarm, cleared by stopAlarm.
     /// Unlike AVAudioPlayer.isPlaying, this never silently becomes false.
@@ -58,6 +60,8 @@ final class AlarmManager: NSObject, AVAudioPlayerDelegate {
         testStopTimer?.invalidate()
         testStopTimer = nil
         audioPlayer?.stop()
+        previewPlayer?.pause()
+        previewPlayer = nil
         audioPlayer = nil
         vibrationTimer?.invalidate()
         vibrationTimer = nil
@@ -80,6 +84,22 @@ final class AlarmManager: NSObject, AVAudioPlayerDelegate {
                 self.audioPlayer = nil
             }
             self.testStopTimer = nil
+        }
+    }
+
+    func previewRemoteTone(url: URL) {
+        testStopTimer?.invalidate()
+        previewPlayer?.pause()
+        configureAudioSession()
+
+        let player = AVPlayer(url: url)
+        previewPlayer = player
+        player.play()
+
+        testStopTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: false) { [weak self] _ in
+            self?.previewPlayer?.pause()
+            self?.previewPlayer = nil
+            self?.testStopTimer = nil
         }
     }
 
@@ -148,6 +168,11 @@ final class AlarmManager: NSObject, AVAudioPlayerDelegate {
     }
 
     private func toneURL(for tone: AlarmTone) -> URL? {
+        if let customToneURL,
+           FileManager.default.fileExists(atPath: customToneURL.path) {
+            return customToneURL
+        }
+
         if let cached = cachedToneURLs[tone],
            FileManager.default.fileExists(atPath: cached.path) {
             return cached
