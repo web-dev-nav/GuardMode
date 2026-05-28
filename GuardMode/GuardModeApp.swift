@@ -1,32 +1,13 @@
-//
-//  GuardModeApp.swift
-//  GuardMode
-//
-//  Created by Navjot Singh on 2026-05-27.
-//
-
 import SwiftUI
-import SwiftData
 
 @main
 struct GuardModeApp: App {
-    var sharedModelContainer: ModelContainer = {
-        let schema = Schema([
-            Item.self,
-        ])
-        let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
-
-        do {
-            return try ModelContainer(for: schema, configurations: [modelConfiguration])
-        } catch {
-            fatalError("Could not create ModelContainer: \(error)")
-        }
-    }()
+    @StateObject private var appState = GuardAppState()
 
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .environmentObject(appState)
         }
-        .modelContainer(sharedModelContainer)
     }
 }
