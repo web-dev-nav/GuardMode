@@ -15,6 +15,8 @@ final class GuardAppState: ObservableObject {
     @Published var lastMotionRect: CGRect?
     @Published var permissionMessage: String = ""
     @Published var isTrackingMotion = false
+    @Published var alarmClearCountdown: Int = 0
+    @Published var latestEventVideoURL: URL?
 
     // MARK: - Persisted Settings
     @AppStorage("sensitivity") var sensitivity: SensitivityLevel = .medium
@@ -22,6 +24,9 @@ final class GuardAppState: ObservableObject {
     @AppStorage("vibrationEnabled") var vibrationEnabled = true
     @AppStorage("saveSnapshots") var saveSnapshots = false
     @AppStorage("selectedAlarmTone") var selectedAlarmTone: AlarmTone = .siren
+    @AppStorage("autoStopAlarmEnabled") var autoStopAlarmEnabled = true
+    @AppStorage("alarmClearSeconds") var alarmClearSeconds: Double = 15
+    @AppStorage("recordMotionEvents") var recordMotionEvents = true
     @AppStorage("nightMode") var nightMode = false
     @AppStorage("stealthBlackScreenMode") var stealthBlackScreenMode = false
     @AppStorage("aiObjectFilterEnabled") var aiObjectFilterEnabled = false
@@ -43,12 +48,14 @@ final class GuardAppState: ObservableObject {
     let objectDetector = ObjectDetectionService()
     let cloudMotionService = CloudAIMotionService()
     let alarmManager = AlarmManager()
+    let eventVideoRecorder = EventVideoRecorder()
     let permissions = PermissionsManager()
 
     // MARK: - Thread-safe frame processing state
     private let frameLock = NSLock()
     private var lastTriggerDate: Date?
     private var firstUnconfirmedAIMotionDate: Date?
+    private var lastMotionSeenWhileAlarmActive: Date?
     private var cloudRequestInFlight = false
     private var lastCloudFrame: UIImage?
     private var lastCloudCheckDate: Date?
@@ -62,6 +69,12 @@ final class GuardAppState: ObservableObject {
     init() {
         cameraManager.onFrame = { [weak self] pixelBuffer in
             self?.handleFrame(pixelBuffer)
+        }
+        cameraManager.onSampleBuffer = { [weak self] sampleBuffer in
+            self?.eventVideoRecorder.append(sampleBuffer)
+        }
+        eventVideoRecorder.onFinished = { [weak self] url in
+            self?.latestEventVideoURL = url
         }
         // Pre-generate the default alarm tone so first trigger is instant
         alarmManager.preloadTone(.siren)
@@ -93,7 +106,9 @@ final class GuardAppState: ObservableObject {
             frameLock.lock()
             lastTriggerDate = nil
             firstUnconfirmedAIMotionDate = nil
+            lastMotionSeenWhileAlarmActive = nil
             frameLock.unlock()
+            alarmClearCountdown = 0
             alarmManager.preloadTone(selectedAlarmTone)
             UIApplication.shared.isIdleTimerDisabled = true
             status = .watching
@@ -105,6 +120,7 @@ final class GuardAppState: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = false
             lastMotionRect = nil
             isTrackingMotion = false
+            alarmClearCountdown = 0
             status = .idle
             cancelScreenOffTimer()
             autoScreenOff = false
@@ -114,6 +130,12 @@ final class GuardAppState: ObservableObject {
 
     func stopAlarm() {
         alarmManager.stopAlarm()
+        eventVideoRecorder.stopRecording()
+        frameLock.lock()
+        lastMotionSeenWhileAlarmActive = nil
+        frameLock.unlock()
+        alarmClearCountdown = 0
+
         if guardModeEnabled {
             status = .watching
             if stealthWasActive {
@@ -248,12 +270,12 @@ final class GuardAppState: ObservableObject {
 
             // Use our own alarmActive flag — never overwrite status while alarm is active.
             if self.alarmManager.alarmActive {
+                self.updateAlarmAutoStopState(analysis: analysis)
                 return
             }
 
-            // Trigger alarm on first frame of detected motion (analysis.detected).
-            // Previously used analysis.isTracking which required multiple consecutive
-            // frames and could fail with intermittent frame-to-frame detection.
+            // Trigger alarm only after the detector confirms real displacement.
+            // This prevents stationary illuminated areas from firing the alarm.
             if analysis.detected {
                 self.status = .motionDetected
 
@@ -283,10 +305,15 @@ final class GuardAppState: ObservableObject {
         frameLock.lock()
         lastTriggerDate = Date()
         firstUnconfirmedAIMotionDate = nil
+        lastMotionSeenWhileAlarmActive = Date()
         frameLock.unlock()
+        alarmClearCountdown = autoStopAlarmEnabled ? Int(alarmClearSeconds) : 0
 
         alertTimestamp = Date()
         cancelScreenOffTimer()
+        if recordMotionEvents {
+            eventVideoRecorder.startRecording()
+        }
 
         if stealthBlackScreenMode {
             stealthWasActive = true
@@ -334,6 +361,36 @@ final class GuardAppState: ObservableObject {
 
         firstUnconfirmedAIMotionDate = now
         return false
+    }
+
+    private func updateAlarmAutoStopState(analysis: MotionAnalysis) {
+        guard autoStopAlarmEnabled else {
+            alarmClearCountdown = 0
+            return
+        }
+
+        let now = Date()
+        if analysis.detected || analysis.isTracking {
+            frameLock.lock()
+            lastMotionSeenWhileAlarmActive = now
+            frameLock.unlock()
+            alarmClearCountdown = Int(alarmClearSeconds)
+            return
+        }
+
+        frameLock.lock()
+        let lastMotion = lastMotionSeenWhileAlarmActive ?? now
+        if lastMotionSeenWhileAlarmActive == nil {
+            lastMotionSeenWhileAlarmActive = now
+        }
+        frameLock.unlock()
+
+        let remaining = alarmClearSeconds - now.timeIntervalSince(lastMotion)
+        if remaining <= 0 {
+            stopAlarm()
+        } else {
+            alarmClearCountdown = max(1, Int(ceil(remaining)))
+        }
     }
 
     private func restoreBrightness() {

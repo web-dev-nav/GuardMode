@@ -9,6 +9,7 @@ final class CameraManager: NSObject, ObservableObject {
     private var isConfigured = false
 
     var onFrame: ((CVPixelBuffer) -> Void)?
+    var onSampleBuffer: ((CMSampleBuffer) -> Void)?
 
     func configureSession() {
         guard !isConfigured else { return }
@@ -74,6 +75,7 @@ final class CameraManager: NSObject, ObservableObject {
 extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        onSampleBuffer?(sampleBuffer)
         onFrame?(buffer)
     }
 }

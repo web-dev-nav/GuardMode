@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var appState: GuardAppState
     @State private var showSettings = false
+    @State private var showGallery = false
 
     var body: some View {
         ZStack {
@@ -27,7 +28,7 @@ struct ContentView: View {
                 }
 
             VStack(spacing: 0) {
-                TopHUD(showSettings: $showSettings)
+                TopHUD(showSettings: $showSettings, showGallery: $showGallery)
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
 
@@ -66,24 +67,33 @@ struct ContentView: View {
         .onAppear {
             appState.requestPermissionsAndStartCamera()
         }
-        .sheet(isPresented: $showSettings) {
-            settingsSheet
+        .fullScreenCover(isPresented: $showSettings) {
+            settingsPage
+        }
+        .fullScreenCover(isPresented: $showGallery) {
+            galleryPage
         }
     }
 
-    @ViewBuilder
-    private var settingsSheet: some View {
-        let settingsContent = NavigationView {
+    private var settingsPage: some View {
+        NavigationView {
             SettingsView()
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("Done") {
+                            showSettings = false
+                        }
+                    }
+                }
         }
         .navigationViewStyle(.stack)
+    }
 
-        if #available(iOS 16.0, *) {
-            settingsContent
-                .presentationDetents([.medium, .large])
-        } else {
-            settingsContent
+    private var galleryPage: some View {
+        NavigationView {
+            EventVideoGalleryView()
         }
+        .navigationViewStyle(.stack)
     }
 }
 
@@ -92,6 +102,7 @@ struct ContentView: View {
 struct TopHUD: View {
     @EnvironmentObject private var appState: GuardAppState
     @Binding var showSettings: Bool
+    @Binding var showGallery: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -123,6 +134,17 @@ struct TopHUD: View {
 
             if appState.guardModeEnabled {
                 RecordingIndicator()
+            }
+
+            Button {
+                showGallery = true
+            } label: {
+                Image(systemName: "play.rectangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 26, height: 26)
+                    .background(Color.black.opacity(0.5))
+                    .clipShape(Circle())
             }
 
             Button {
@@ -211,6 +233,12 @@ struct AlarmBanner: View {
                     Text(formatTime(timestamp))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundColor(.white.opacity(0.8))
+                }
+
+                if appState.autoStopAlarmEnabled && appState.alarmClearCountdown > 0 {
+                    Text("Auto-stop in \(appState.alarmClearCountdown)s if clear")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundColor(.white.opacity(0.9))
                 }
 
                 if let label = appState.lastDetectedObjectLabel {
@@ -575,8 +603,22 @@ struct SettingsView: View {
                 ToggleInfoRow(title: "Vibration", isOn: $appState.vibrationEnabled) {
                     presentInfo(title: "Vibration", text: "Rapid vibration pulses while alarm is active.")
                 }
+                ToggleInfoRow(title: "Auto-stop When Clear", isOn: $appState.autoStopAlarmEnabled) {
+                    presentInfo(title: "Auto-stop When Clear", text: "Stops the alarm automatically after the camera sees no motion for the selected time.")
+                }
+                if appState.autoStopAlarmEnabled {
+                    HStack {
+                        Text("Clear Time (sec)")
+                        Spacer()
+                        Text("\(Int(appState.alarmClearSeconds))")
+                    }
+                    Slider(value: $appState.alarmClearSeconds, in: 5...60, step: 5)
+                }
                 ToggleInfoRow(title: "Save Snapshots", isOn: $appState.saveSnapshots) {
                     presentInfo(title: "Save Snapshots", text: "Saves motion snapshots to Photos.")
+                }
+                ToggleInfoRow(title: "Record Event Videos", isOn: $appState.recordMotionEvents) {
+                    presentInfo(title: "Record Event Videos", text: "Saves a full-frame video clip in the Event Gallery while an alarm event is active.")
                 }
             }
 

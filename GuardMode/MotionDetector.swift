@@ -20,6 +20,8 @@ final class MotionDetector {
     // Tracking state
     private var trackedRect: CGRect?
     private var trackedVelocity = CGPoint.zero
+    private var pendingRect: CGRect?
+    private var pendingFrames = 0
     private let smoothingFactor: CGFloat = 0.45
     private let velocityDamping: CGFloat = 0.5
 
@@ -41,6 +43,8 @@ final class MotionDetector {
         frameIndex = 0
         trackedRect = nil
         trackedVelocity = .zero
+        pendingRect = nil
+        pendingFrames = 0
         motionActiveFrames = 0
         noMotionFrames = 0
         isTrackingMotion = false
@@ -62,6 +66,12 @@ final class MotionDetector {
 
         let pw = processWidth
         let ph = processHeight
+        let globalShift = estimateGlobalShift(currentGray: currentGray, referenceGray: refGray)
+        let globalBrightnessDelta = averageBrightnessDelta(
+            currentGray: currentGray,
+            referenceGray: refGray,
+            shift: globalShift
+        )
 
         // Grid-based analysis on the downscaled image
         let gridCols = 20
@@ -87,27 +97,45 @@ final class MotionDetector {
                 let xStart = col * cellW
                 var changedPixels = 0
                 var totalPixels = 0
+                var cellDeltaSum = 0
 
                 for y in yStart..<min(yStart + cellH, ph) {
                     let rowOffset = y * pw
                     for x in xStart..<min(xStart + cellW, pw) {
+                        guard let refIdx = shiftedReferenceIndex(x: x, y: y, shift: globalShift) else { continue }
                         let idx = rowOffset + x
-                        let diff = abs(Int(currentGray[idx]) - Int(refGray[idx]))
-                        if diff > perPixelGate {
-                            changedPixels += 1
-                            totalChangedPixels += 1
-                        }
+                        cellDeltaSum += Int(currentGray[idx]) - Int(refGray[refIdx])
                         totalPixels += 1
                     }
                 }
 
-                if totalPixels > 0 {
-                    if changedPixels > 0 {
-                        candidateCells.append((col, row))
+                guard totalPixels > 0 else { continue }
+
+                let localBrightnessDelta = cellDeltaSum / totalPixels
+                let compensation = abs(localBrightnessDelta) > abs(globalBrightnessDelta)
+                    ? localBrightnessDelta
+                    : globalBrightnessDelta
+
+                for y in yStart..<min(yStart + cellH, ph) {
+                    let rowOffset = y * pw
+                    for x in xStart..<min(xStart + cellW, pw) {
+                        guard let refIdx = shiftedReferenceIndex(x: x, y: y, shift: globalShift) else { continue }
+                        let idx = rowOffset + x
+                        let current = Int(currentGray[idx])
+                        let reference = Int(refGray[refIdx])
+                        let diff = abs((current - reference) - compensation)
+                        if diff > perPixelGate && !isLightSourceChange(current: current, reference: reference, diff: diff) {
+                            changedPixels += 1
+                            totalChangedPixels += 1
+                        }
                     }
-                    if Float(changedPixels) / Float(totalPixels) > cellActivationRatio {
-                        activeCells.append((col, row))
-                    }
+                }
+
+                if changedPixels > 0 {
+                    candidateCells.append((col, row))
+                }
+                if Float(changedPixels) / Float(totalPixels) > cellActivationRatio {
+                    activeCells.append((col, row))
                 }
             }
         }
@@ -155,6 +183,11 @@ final class MotionDetector {
 
     private func updateTrackingState(detected: Bool, rawRect: CGRect?) -> MotionAnalysis {
         if detected, let raw = rawRect {
+            if trackedRect == nil && !confirmDisplacement(for: raw) {
+                noMotionFrames = 0
+                return MotionAnalysis(detected: false, normalizedRect: nil, isTracking: false)
+            }
+
             noMotionFrames = 0
             motionActiveFrames += 1
 
@@ -211,6 +244,8 @@ final class MotionDetector {
             if noMotionFrames >= motionLostFrames {
                 trackedRect = nil
                 trackedVelocity = .zero
+                pendingRect = nil
+                pendingFrames = 0
                 isTrackingMotion = false
                 motionActiveFrames = 0
                 return MotionAnalysis(detected: false, normalizedRect: nil, isTracking: false)
@@ -238,6 +273,34 @@ final class MotionDetector {
 
             return MotionAnalysis(detected: false, normalizedRect: nil, isTracking: false)
         }
+    }
+
+    private func confirmDisplacement(for raw: CGRect) -> Bool {
+        guard let pending = pendingRect else {
+            pendingRect = raw
+            pendingFrames = 1
+            return false
+        }
+
+        pendingFrames += 1
+        let centerDistance = hypot(raw.midX - pending.midX, raw.midY - pending.midY)
+        let confirmed = centerDistance >= 0.035 || (pendingFrames >= 4 && centerDistance >= 0.02)
+
+        if confirmed {
+            pendingRect = nil
+            pendingFrames = 0
+            return true
+        }
+
+        // Slowly adapt the pending region so tiny stationary shimmer never builds
+        // artificial displacement, but real translation still crosses the gate.
+        pendingRect = CGRect(
+            x: pending.origin.x * 0.8 + raw.origin.x * 0.2,
+            y: pending.origin.y * 0.8 + raw.origin.y * 0.2,
+            width: pending.width * 0.8 + raw.width * 0.2,
+            height: pending.height * 0.8 + raw.height * 0.2
+        )
+        return false
     }
 
     // MARK: - Clustering
@@ -323,6 +386,109 @@ final class MotionDetector {
         }
 
         return gray
+    }
+
+    private func estimateGlobalShift(currentGray: [UInt8], referenceGray: [UInt8]) -> (dx: Int, dy: Int) {
+        guard currentGray.count == referenceGray.count, !currentGray.isEmpty else { return (0, 0) }
+
+        let maxOffset = 3
+        let sampleStep = 4
+        var bestShift = (dx: 0, dy: 0)
+        var bestScore = Int.max
+        var zeroScore = Int.max
+
+        for dy in -maxOffset...maxOffset {
+            for dx in -maxOffset...maxOffset {
+                var total = 0
+                var count = 0
+
+                let yStart = max(0, -dy)
+                let yEnd = min(processHeight, processHeight - dy)
+                let xStart = max(0, -dx)
+                let xEnd = min(processWidth, processWidth - dx)
+
+                var y = yStart
+                while y < yEnd {
+                    var x = xStart
+                    while x < xEnd {
+                        let current = Int(currentGray[y * processWidth + x])
+                        let reference = Int(referenceGray[(y + dy) * processWidth + (x + dx)])
+
+                        // Bright headlight areas are unstable, so use darker scene
+                        // structure to estimate device/camera jitter.
+                        if max(current, reference) < 170 {
+                            total += abs(current - reference)
+                            count += 1
+                        }
+
+                        x += sampleStep
+                    }
+                    y += sampleStep
+                }
+
+                guard count > 40 else { continue }
+
+                let score = total / count
+                if dx == 0 && dy == 0 {
+                    zeroScore = score
+                }
+                if score < bestScore {
+                    bestScore = score
+                    bestShift = (dx, dy)
+                }
+            }
+        }
+
+        guard bestShift.dx != 0 || bestShift.dy != 0 else { return (0, 0) }
+
+        // Only compensate when shifted alignment is clearly better. This avoids
+        // a moving object dragging the reference frame and hiding real motion.
+        let requiredImprovement = max(2, zeroScore / 10)
+        return zeroScore - bestScore >= requiredImprovement ? bestShift : (0, 0)
+    }
+
+    private func shiftedReferenceIndex(x: Int, y: Int, shift: (dx: Int, dy: Int)) -> Int? {
+        let refX = x + shift.dx
+        let refY = y + shift.dy
+        guard refX >= 0, refX < processWidth, refY >= 0, refY < processHeight else { return nil }
+        return refY * processWidth + refX
+    }
+
+    private func averageBrightnessDelta(
+        currentGray: [UInt8],
+        referenceGray: [UInt8],
+        shift: (dx: Int, dy: Int)
+    ) -> Int {
+        guard currentGray.count == referenceGray.count, !currentGray.isEmpty else { return 0 }
+
+        var sum = 0
+        var count = 0
+
+        for y in 0..<processHeight {
+            for x in 0..<processWidth {
+                guard let refIdx = shiftedReferenceIndex(x: x, y: y, shift: shift) else { continue }
+                let idx = y * processWidth + x
+                sum += Int(currentGray[idx]) - Int(referenceGray[refIdx])
+                count += 1
+            }
+        }
+
+        return count > 0 ? sum / count : 0
+    }
+
+    private func isLightSourceChange(current: Int, reference: Int, diff: Int) -> Bool {
+        let brighter = max(current, reference)
+        let dimmer = min(current, reference)
+
+        // Headlights and their halos are not reliable motion evidence at night.
+        // Ignore bright/near-bright pixel changes so the detector reacts to the
+        // vehicle/body/person moving, not the light source breathing or clipping.
+        if brighter >= 165 {
+            return true
+        }
+
+        // Suppress smaller auto-exposure shimmer around clipped highlights.
+        return brighter >= 245 && dimmer >= 130 && diff < 70
     }
 
     private func normalizedSensitivity(from threshold: Float) -> Float {
